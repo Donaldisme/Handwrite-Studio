@@ -1,0 +1,602 @@
+<title>Handwriting Sample Pad</title>
+<style>
+  :root{
+    --bg:#f7f7f5; --panel:#fff; --ink:#1a1a18; --muted:#6b6b66;
+    --line:#e2e2dd; --accent:#2d6a4f; --warn:#9b2226; --grid:#edece7;
+  }
+  /* Three viewer states, not two: an explicit choice stamps data-theme on the
+     root, while the default "system" setting stamps nothing at all. Tokens are
+     redefined in both places so either direction wins. */
+  @media (prefers-color-scheme: dark){
+    :root:not([data-theme="light"]){
+      --bg:#16161a; --panel:#1e1e23; --ink:#ececea; --muted:#9a9a93;
+      --line:#32323a; --accent:#74c69d; --warn:#e5989b; --grid:#25252c; }
+  }
+  :root[data-theme="dark"]{
+    --bg:#16161a; --panel:#1e1e23; --ink:#ececea; --muted:#9a9a93;
+    --line:#32323a; --accent:#74c69d; --warn:#e5989b; --grid:#25252c; }
+  *{box-sizing:border-box}
+  html,body{height:100%;margin:0}
+  body{background:var(--bg);color:var(--ink)}
+  /* The layout lives on #hwgen-root, not <body>, so notebook 01b can inject this
+     same markup straight into Colab's output area and just override the height. */
+  #hwgen-root{height:100vh;background:var(--bg);color:var(--ink);
+       font:14px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif;
+       display:flex;flex-direction:column;overflow:hidden;
+       -webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
+  #hwgen-root header{padding:10px 16px;border-bottom:1px solid var(--line);background:var(--panel);
+         display:flex;gap:14px;align-items:center;flex-wrap:wrap}
+  .grow{flex:1}
+  .prompt{display:flex;align-items:baseline;gap:14px;min-height:52px}
+  .glyph{font-size:40px;line-height:1.1}
+  /* Prompt rendering is hand-rolled (see texToHtml): the artifact CSP blocks
+     both KaTeX's stylesheet and its webfonts, and dropping it makes the pad
+     genuinely offline-capable on an iPad. */
+  .glyph .frac{display:inline-flex;flex-direction:column;align-items:center;
+       vertical-align:-0.45em;margin:0 .14em;font-size:.76em}
+  .glyph .frac > span{padding:0 .24em;line-height:1.2}
+  .glyph .frac > span:last-child{border-top:1.5px solid currentColor}
+  .glyph .rad{border-top:1.5px solid currentColor;padding:0 .2em;margin-left:-.05em}
+  .glyph sup,.glyph sub{font-size:.6em;line-height:0}
+  .lab{font:12px/1.3 ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--muted);
+       word-break:break-all;max-width:46ch}
+  .kind{font-size:11px;text-transform:uppercase;letter-spacing:.08em;color:var(--muted)}
+  .count{font:13px ui-monospace,Menlo,monospace;color:var(--muted);white-space:nowrap}
+  button{font:inherit;padding:7px 13px;border:1px solid var(--line);border-radius:7px;
+         background:var(--panel);color:var(--ink);cursor:pointer}
+  button:hover:not(:disabled){border-color:var(--accent)}
+  button:disabled{opacity:.4;cursor:default}
+  button.primary{background:var(--accent);border-color:var(--accent);color:#fff;font-weight:600}
+  button.danger{color:var(--warn)}
+  input[type=text]{font:inherit;padding:6px 9px;border:1px solid var(--line);border-radius:7px;
+                   background:var(--bg);color:var(--ink);width:11ch}
+  #hwgen-root #wrap{flex:1;position:relative;margin:12px 16px;border:1px solid var(--line);
+        border-radius:10px;background:var(--panel);overflow:hidden}
+  canvas{position:absolute;inset:0;width:100%;height:100%;touch-action:none;display:block}
+  #hint{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;
+        color:var(--muted);font-size:15px;pointer-events:none}
+  #hwgen-root footer{padding:10px 16px;border-top:1px solid var(--line);background:var(--panel);
+         display:flex;gap:9px;align-items:center;flex-wrap:wrap}
+  .bar{height:4px;background:var(--grid);border-radius:2px;overflow:hidden;flex:1;min-width:90px}
+  .bar>i{display:block;height:100%;background:var(--accent);width:0;transition:width .2s}
+  .note{font-size:12px;color:var(--muted)}
+  kbd{font:11px ui-monospace,Menlo,monospace;border:1px solid var(--line);
+      border-bottom-width:2px;border-radius:4px;padding:1px 5px;background:var(--bg)}
+  :where(button,input):focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+  @media (prefers-reduced-motion:reduce){ *{transition:none!important;animation:none!important} }
+</style>
+<div id="hwgen-root">
+<header>
+  <div class="prompt grow">
+    <div>
+      <div class="kind" id="kind">—</div>
+      <div class="glyph" id="glyph">…</div>
+    </div>
+    <div class="lab" id="labeltext"></div>
+  </div>
+  <div style="text-align:right">
+    <div class="count" id="count">0 / 0</div>
+    <div class="note" id="reps"></div>
+  </div>
+</header>
+
+<div id="wrap">
+  <canvas id="pad"></canvas>
+  <div id="hint">write the prompt above — one sample per screen</div>
+</div>
+
+<footer>
+  <button id="undo">Undo stroke <kbd>⌫</kbd></button>
+  <button id="clear" class="danger">Clear <kbd>esc</kbd></button>
+  <button id="skip">Skip</button>
+  <button id="save" class="primary">Save &amp; next <kbd>⏎</kbd></button>
+  <div class="bar"><i id="fill"></i></div>
+  <span class="note">writer</span>
+  <input type="text" id="writer" placeholder="e.g. loudon">
+  <label class="note" style="display:flex;gap:5px;align-items:center;cursor:pointer">
+    <input type="checkbox" id="penonly" checked> pen only</label>
+  <button id="export">Export <span id="pending">0</span></button>
+  <span class="note" id="status"></span>
+</footer>
+</div>
+
+<script>
+"use strict";
+/* ----------------------------------------------------------------------------
+   Captures ONLINE handwriting: pen trajectories (x, y, t), never an image.
+   y increases DOWNWARD, matching the hwgen corpus convention exactly.
+   Exports NDJSON; notebook 01b turns it into InkML under raw/own/<writer>/.
+---------------------------------------------------------------------------- */
+
+const DEFAULT_REPS = 3;          // how many samples per prompt
+
+function P(label, kind, display, content_type){
+  return {label, kind, display: display ?? label, content_type};
+}
+const DIGITS  = "0123456789".split("").map(c => P(c, "digit", c, "symbol"));
+const LOWER   = "abcdefghijklmnopqrstuvwxyz".split("").map(c => P(c, "letter", c, "symbol"));
+const UPPER   = "ABCDEFGHIJKLMNOPQRSTUVWXYZ".split("").map(c => P(c, "letter", c, "symbol"));
+const OPS = [
+  ["+","+"],["-","−"],["=","="],["\\times","×"],["\\div","÷"],["<","<"],[">",">"],
+  ["\\leq","≤"],["\\geq","≥"],["\\neq","≠"],["\\pm","±"],["\\approx","≈"],
+  ["\\cdot","·"],["\\infty","∞"],["\\partial","∂"],["\\nabla","∇"],
+  ["\\int","∫"],["\\sum","∑"],["\\prod","∏"],["\\sqrt{}","√"],
+  ["\\in","∈"],["\\notin","∉"],["\\subset","⊂"],["\\subseteq","⊆"],
+  ["\\cup","∪"],["\\cap","∩"],["\\emptyset","∅"],
+  ["\\to","→"],["\\Rightarrow","⇒"],["\\Leftrightarrow","⇔"],
+  ["\\forall","∀"],["\\exists","∃"],["\\neg","¬"],["\\wedge","∧"],["\\vee","∨"],
+  ["(","("],[")",")"],["[","["],["]","]"],["\\{","{"],["\\}","}"],
+  [".","."],[",",","],[";",";"],[":",":"],["!","!"],["?","?"],["/","/"],["|","|"],
+].map(([l,d]) => P(l, "symbol", d, "symbol"));
+const GREEK = [
+  ["\\alpha","α"],["\\beta","β"],["\\gamma","γ"],["\\delta","δ"],["\\epsilon","ε"],
+  ["\\zeta","ζ"],["\\eta","η"],["\\theta","θ"],["\\lambda","λ"],["\\mu","μ"],
+  ["\\nu","ν"],["\\xi","ξ"],["\\pi","π"],["\\rho","ρ"],["\\sigma","σ"],["\\tau","τ"],
+  ["\\phi","φ"],["\\chi","χ"],["\\psi","ψ"],["\\omega","ω"],
+  ["\\Gamma","Γ"],["\\Delta","Δ"],["\\Theta","Θ"],["\\Lambda","Λ"],["\\Sigma","Σ"],
+  ["\\Phi","Φ"],["\\Psi","Ψ"],["\\Omega","Ω"],
+].map(([l,d]) => P(l, "greek", d, "symbol"));
+const EXPR = [
+  "\\frac{a}{b}", "\\frac{x+1}{x-1}", "\\sqrt{x}", "\\sqrt{x^{2}+y^{2}}",
+  "x^{2}", "x_{i}", "a_{n}^{2}", "e^{i\\pi}+1=0",
+  "\\int_{0}^{1}f(x)dx", "\\sum_{i=1}^{n}i", "\\prod_{k=1}^{n}k",
+  "\\lim_{x\\to 0}\\frac{\\sin x}{x}", "\\frac{d}{dx}f(x)",
+  "\\frac{\\partial u}{\\partial t}", "(a+b)^{2}=a^{2}+2ab+b^{2}",
+  "\\binom{n}{k}", "\\log_{2}n", "\\sin^{2}\\theta+\\cos^{2}\\theta=1",
+  "A\\subseteq B", "f:X\\to Y", "\\alpha+\\beta=\\gamma", "2x+3y=7",
+].map(s => P(s, "expression", s, "math"));
+const WORDS = [
+  "the", "and", "of", "for", "with", "that", "this", "from",
+  "number", "function", "value", "result", "matrix", "vector", "proof", "theorem",
+  "let x be", "such that", "if and only if", "for all n", "it follows that",
+  "The quick brown fox", "jumps over the lazy dog", "handwriting sample",
+].map(s => P(s, "text", s, "text"));
+
+// Notebook 01b injects window.HWGEN_PROMPTS / HWGEN_REPS before this script runs,
+// so the prompt set is edited in Python and this file stays the single UI source.
+let PROMPTS = (window.HWGEN_PROMPTS && window.HWGEN_PROMPTS.length)
+  ? window.HWGEN_PROMPTS
+  : [...DIGITS, ...LOWER, ...UPPER, ...OPS, ...GREEK, ...EXPR, ...WORDS];
+PROMPTS.forEach((p, i) => { if (!p.id) p.id = "p" + String(i).padStart(4, "0"); });
+const REPS = window.HWGEN_REPS || DEFAULT_REPS;
+
+// In Colab the page can hand each sample straight to the kernel, which writes the
+// InkML into Drive. Outside Colab that bridge does not exist and we export a file.
+const COLAB = !!(window.google && window.google.colab && window.google.colab.kernel);
+// Set by collect_server.py: the pad POSTs each sample to the Mac over the LAN,
+// which is how an iPad writes straight into the corpus with no export step.
+const POST_URL = window.HWGEN_POST_URL || null;
+let lastPointerType = "unknown";
+let penOnly = true;      // ignore touch once a pen has been seen
+let palmBlocks = 0;      // how many palm contacts were shut out, shown in the UI
+
+// Published-artifact mode. Capabilities arrive LATER, through a promise -- never
+// during this first synchronous run -- so the pad must work without them and light
+// up when they resolve. null means "not available here"; that is normal, not an error.
+let DB = null, DOWNLOADS = null, dbCount = 0;
+const HAS_CLAUDE = !!(window.claude && typeof window.claude.use === "function");
+
+async function initCapabilities(){
+  if (!HAS_CLAUDE) return;
+  try{
+    const db = await claude.use("db");
+    if (db){
+      DB = db;
+      try{
+        const snap = await DB.collection("samples").limit(1000).get();
+        dbCount = snap.size;
+      }catch(e){ /* an empty store reads as zero; nothing to recover */ }
+      show();
+      flash(`connected — ${dbCount} sample(s) stored, new ones save as you write`);
+      flushQueue();
+    }
+  }catch(e){ /* design for absence */ }
+  try{ DOWNLOADS = await claude.use("downloads"); }catch(e){}
+  updateButtons();
+}
+
+/** Save anything captured before the store was ready, oldest first. */
+async function flushQueue(){
+  if (!DB) return;
+  for (const rec of pending.slice()){
+    try{ await dbSave(rec); }
+    catch(e){ break; }        // leave the rest queued rather than spinning
+  }
+  updateButtons(); show();
+}
+
+async function dbSave(rec){
+  const id = (rec.prompt_id || "free") + "_" + rec.captured_at.replace(/[^0-9]/g, "")
+             + "_" + Math.random().toString(36).slice(2, 8);
+  await DB.doc("samples/" + id).set(rec);
+  const i = pending.indexOf(rec);
+  if (i >= 0) pending.splice(i, 1);
+  dbCount++;
+  save();
+  return id;
+}
+
+/* ---------------------------------------------------------------- state --- */
+const LS_KEY = "hwgen.collector.v1";
+let queue = [], qi = 0, pending = [], strokes = [], cur = null, t0 = 0, done = {};
+
+const $ = id => document.getElementById(id);
+const cv = $("pad"), ctx = cv.getContext("2d");
+
+function buildQueue(reps){
+  const q = [];
+  for (let r = 0; r < reps; r++) for (const p of PROMPTS) q.push({...p, rep: r});
+  for (let i = q.length - 1; i > 0; i--){       // shuffle: avoids drifting style per block
+    const j = Math.floor(Math.random() * (i + 1));
+    [q[i], q[j]] = [q[j], q[i]];
+  }
+  return q;
+}
+
+function save(){
+  try{
+    localStorage.setItem(LS_KEY, JSON.stringify({
+      writer: $("writer").value, qi, pending, done,
+      queue: queue.map(q => q.id + "#" + q.rep)
+    }));
+  }catch(e){ /* private mode / quota: the export button is still the real safety net */ }
+}
+function restore(){
+  try{
+    const s = JSON.parse(localStorage.getItem(LS_KEY) || "null");
+    if (!s || !s.pending) return false;
+    const byId = Object.fromEntries(PROMPTS.map(p => [p.id, p]));
+    queue = (s.queue || []).map(k => {
+      const [id, rep] = k.split("#");
+      return byId[id] ? {...byId[id], rep: +rep} : null;
+    }).filter(Boolean);
+    if (!queue.length) return false;
+    qi = s.qi || 0; pending = s.pending || []; done = s.done || {};
+    $("writer").value = s.writer || "";
+    flash(`restored ${pending.length} unsaved sample(s) from this browser`);
+    return true;
+  }catch(e){ return false; }
+}
+
+/* --------------------------------------------------------------- canvas --- */
+function fit(){
+  const r = cv.getBoundingClientRect(), dpr = window.devicePixelRatio || 1;
+  cv.width = Math.round(r.width * dpr); cv.height = Math.round(r.height * dpr);
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  redraw();
+}
+function redraw(){
+  const r = cv.getBoundingClientRect();
+  ctx.clearRect(0, 0, r.width, r.height);
+  ctx.strokeStyle = getComputedStyle(document.documentElement)
+                      .getPropertyValue("--ink").trim() || "#000";
+  ctx.lineWidth = 2.4; ctx.lineCap = "round"; ctx.lineJoin = "round";
+  for (const s of strokes) drawStroke(s);
+  if (cur) drawStroke(cur);
+  $("hint").style.display = (strokes.length || cur) ? "none" : "flex";
+}
+function drawStroke(s){
+  if (!s.length) return;
+  ctx.beginPath(); ctx.moveTo(s[0][0], s[0][1]);
+  for (let i = 1; i < s.length; i++) ctx.lineTo(s[i][0], s[i][1]);
+  if (s.length === 1) ctx.lineTo(s[0][0] + .01, s[0][1] + .01);
+  ctx.stroke();
+}
+function pt(ev){
+  const r = cv.getBoundingClientRect();
+  if (!t0) t0 = ev.timeStamp;
+  // y is NOT flipped: canvas y already increases downward, like the corpus.
+  return [ +(ev.clientX - r.left).toFixed(2),
+           +(ev.clientY - r.top ).toFixed(2),
+           +(ev.timeStamp - t0).toFixed(1) ];
+}
+/* ------------------------------------------------- pointer arbitration ----
+   An iPad reports the pen AND the hand resting on the glass. Without the two
+   guards below, a palm's pointerdown replaces the stroke the pen is drawing, so
+   the ink you just wrote vanishes and reappears under your wrist. Two rules fix
+   it: exactly one pointer owns a stroke, and once a real pen has been seen,
+   touch contacts are ignored entirely. */
+let activeId = null;     // the only pointer allowed to extend the current stroke
+let sawPen = false;      // a pen has been used, so touches are palm until told otherwise
+
+function rejectedPointer(ev){
+  return penOnly && sawPen && ev.pointerType === "touch";
+}
+
+cv.addEventListener("pointerdown", ev => {
+  if (ev.pointerType === "pen") sawPen = true;
+  if (rejectedPointer(ev)){ palmBlocks++; showMode(); return; }
+  if (activeId !== null) return;          // a second contact must not hijack the stroke
+  ev.preventDefault();
+  activeId = ev.pointerId;
+  // Recorded per sample so you can tell real stylus data from mouse-drawn data
+  // later. Sidecar reports an Apple Pencil as "mouse"; native iPad says "pen".
+  lastPointerType = ev.pointerType || "unknown";
+  // capture keeps a fast stroke alive if the pen leaves the pad mid-glyph; it can
+  // throw on exotic/synthetic pointers, and losing it must not lose the stroke.
+  try{ cv.setPointerCapture(ev.pointerId); }catch(e){}
+  cur = [pt(ev)]; redraw();
+});
+cv.addEventListener("pointermove", ev => {
+  if (!cur || ev.pointerId !== activeId) return;
+  ev.preventDefault();
+  // Coalesced events recover the full stylus sampling rate (Apple Pencil ~240 Hz).
+  // But iOS Safari REPLAYS points already delivered by earlier pointermove events,
+  // which duplicated ~47% of every stroke and sent `t` backwards. The timestamp is
+  // the identity here: keep a point only when it is strictly newer than the last
+  // one kept, which is also exactly the monotonic-time invariant the corpus wants.
+  const evs = ev.getCoalescedEvents ? ev.getCoalescedEvents() : [ev];
+  for (const e of (evs.length ? evs : [ev])){
+    const p = pt(e);
+    if (cur.length && p[2] <= cur[cur.length - 1][2]) continue;
+    cur.push(p);
+  }
+  redraw();
+});
+function endStroke(ev){
+  if (!cur || (ev && ev.pointerId !== activeId)) return;
+  if (cur.length) strokes.push(cur);
+  cur = null; activeId = null; redraw(); updateButtons();
+}
+cv.addEventListener("pointerup", endStroke);
+cv.addEventListener("pointercancel", endStroke);
+// Ending on pointerleave used to cut a glyph short whenever the pen strayed a
+// pixel outside the pad. With capture held the pointer cannot leave, so only
+// honour it when capture was refused; losing capture ends the stroke properly.
+cv.addEventListener("pointerleave", ev => {
+  if (!cv.hasPointerCapture || !cv.hasPointerCapture(ev.pointerId)) endStroke(ev);
+});
+cv.addEventListener("lostpointercapture", endStroke);
+
+/* ------------------------------------------------------------------ ui ---- */
+function show(){
+  const p = queue[qi];
+  if (!p){
+    $("kind").textContent = "done";
+    $("glyph").textContent = "✓ all prompts collected";
+    $("labeltext").textContent = "";
+    updateButtons(); return;
+  }
+  $("kind").textContent = p.kind;
+  $("labeltext").textContent = p.label;
+  const g = $("glyph");
+  const isTex = (p.content_type === "math") ||
+                (p.kind === "symbol" && p.label.startsWith("\\")) || p.kind === "greek";
+  if (isTex){
+    try{ g.innerHTML = texToHtml(p.label); }
+    catch(e){ g.textContent = p.display; }
+  } else {
+    g.textContent = p.display;
+  }
+  const n = done[p.id] || 0;
+  $("reps").textContent = `${n} saved for this prompt`;
+  $("count").textContent = `${qi} / ${queue.length}`;
+  $("fill").style.width = (100 * qi / Math.max(1, queue.length)) + "%";
+  updateButtons();
+}
+function updateButtons(){
+  const has = strokes.length > 0;
+  $("save").disabled = !has || qi >= queue.length;
+  $("undo").disabled = !has;
+  $("clear").disabled = !has;
+  $("skip").disabled = qi >= queue.length;
+  const held = DB ? dbCount : pending.length;
+  $("export").disabled = held === 0;
+  $("pending").textContent = held;
+}
+/* --------------------------------------------------------------- LaTeX ----
+   Renders the prompt set this pad ships: \frac, \sqrt, ^, _, and the command
+   glyphs listed above. Deliberately small — it only has to show you what to
+   write, and it costs no network, so the pad works on a plane. Anything it
+   does not recognise falls through as its own source text, which is still a
+   perfectly readable instruction. */
+const TEX_GLYPH = {};
+for (const p of [...OPS, ...GREEK]) if (p.label.startsWith("\\")) TEX_GLYPH[p.label] = p.display;
+Object.assign(TEX_GLYPH, {
+  "\\to":"→", "\\infty":"∞", "\\sin":"sin", "\\cos":"cos", "\\tan":"tan",
+  "\\log":"log", "\\ln":"ln", "\\lim":"lim", "\\exp":"exp", "\\binom":"binom",
+  "\\,":" ", "\\;":" ", "\\ ":" ", "\\left":"", "\\right":"",
+});
+const esc = t => t.replace(/[&<>]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;"}[c]));
+
+function texToHtml(src){
+  let i = 0;
+  const group = () => {                       // one argument: {...} or a single token
+    while (src[i] === " ") i++;
+    if (src[i] === "{"){
+      const start = ++i;
+      for (let depth = 1; i < src.length && depth; i++){
+        if (src[i] === "{") depth++;
+        else if (src[i] === "}") depth--;
+      }
+      return render(src.slice(start, i - 1));
+    }
+    if (src[i] === "\\"){
+      const m = /^\\[a-zA-Z]+|^\\./.exec(src.slice(i));
+      if (m){ i += m[0].length; return esc(TEX_GLYPH[m[0]] ?? m[0]); }
+    }
+    return esc(src[i++] ?? "");
+  };
+  const render = (text) => {
+    const saved = [src, i];
+    src = text; i = 0;
+    let out = "";
+    while (i < src.length){
+      const c = src[i];
+      if (c === "\\"){
+        const m = /^\\[a-zA-Z]+|^\\./.exec(src.slice(i));
+        if (!m){ out += esc(src[i++]); continue; }
+        const cmd = m[0]; i += cmd.length;
+        if (cmd === "\\frac" || cmd === "\\binom"){
+          const a = group(), b = group();
+          out += cmd === "\\frac"
+            ? `<span class="frac"><span>${a}</span><span>${b}</span></span>`
+            : `(<span class="frac"><span>${a}</span><span style="border:0">${b}</span></span>)`;
+        } else if (cmd === "\\sqrt"){
+          out += `√<span class="rad">${group()}</span>`;
+        } else {
+          const glyph = TEX_GLYPH[cmd] ?? cmd;
+          out += esc(glyph);
+          // LaTeX swallows the space after a control word. Keep it for word-like
+          // operators (\sin x stays "sin x") and drop it after a symbol, so
+          // "A\subseteq B" reads "A⊆B" rather than "A⊆ B".
+          if (!/[a-zA-Z]$/.test(glyph)) while (src[i] === " ") i++;
+        }
+      } else if (c === "^" || c === "_"){
+        i++;
+        out += c === "^" ? `<sup>${group()}</sup>` : `<sub>${group()}</sub>`;
+      } else {
+        out += esc(c); i++;
+      }
+    }
+    [src, i] = saved;
+    return out;
+  };
+  return render(src);
+}
+
+function flash(msg, bad){
+  const s = $("status");
+  s.textContent = msg; s.style.color = bad ? "var(--warn)" : "var(--muted)";
+  clearTimeout(flash._t); flash._t = setTimeout(() => { s.textContent = ""; }, 4000);
+}
+function reset(){ strokes = []; cur = null; t0 = 0; redraw(); updateButtons(); }
+
+function saveSample(){
+  const p = queue[qi];
+  if (!p || !strokes.length) return;
+  const w = ($("writer").value || "anon").trim().replace(/[^A-Za-z0-9_-]/g, "_") || "anon";
+  const r = cv.getBoundingClientRect();
+  const rec = {
+    label: p.label, content_type: p.content_type, kind: p.kind,
+    prompt_id: p.id, rep: p.rep, writer_id: w,
+    strokes,                                   // [[ [x,y,t], ... ], ...]  y DOWN, t ms
+    canvas: {w: +r.width.toFixed(1), h: +r.height.toFixed(1),
+             dpr: window.devicePixelRatio || 1},
+    captured_at: new Date().toISOString(),
+    pointer_type: lastPointerType,
+    ua: navigator.userAgent.slice(0, 120)
+  };
+  // Queue it either way: in Colab the queue is the safety net if the kernel dies
+  // mid-session, and the Export button still works as a manual fallback.
+  pending.push(rec);
+  const settle = (msg) => {
+    const i = pending.indexOf(rec);
+    if (i >= 0) pending.splice(i, 1);
+    save(); updateButtons(); flash(msg);
+  };
+  if (DB){
+    dbSave(rec)
+      .then(() => { updateButtons(); flash(`saved (${dbCount})`); })
+      .catch(e => flash(e && e.code === "quota_exceeded"
+        ? "storage is full — press Export, then tell Claude to clear old samples"
+        : "save failed, sample kept in queue — press Export if it repeats", true));
+  } else if (COLAB){
+    google.colab.kernel.invokeFunction("hwgen.save", [rec], {})
+      .then(() => settle("saved to Drive"))
+      .catch(e => flash("Drive save failed — use Export: " + e, true));
+  } else if (POST_URL){
+    fetch(POST_URL, {method: "POST", headers: {"Content-Type": "application/json"},
+                     body: JSON.stringify(rec)})
+      .then(r => r.ok ? r.json() : r.text().then(t => Promise.reject(t)))
+      .then(j => settle(`saved to the Mac (${j.total})`))
+      // the sample stays queued, so a dropped Wi-Fi costs nothing but a warning
+      .catch(e => flash("save failed, sample kept in queue: " + e, true));
+  }
+  done[p.id] = (done[p.id] || 0) + 1;
+  qi++; reset(); save(); show();
+  if (!COLAB && !POST_URL && !DB && pending.length % 25 === 0)
+    flash(`${pending.length} samples held — export soon`);
+}
+
+$("save").onclick   = saveSample;
+$("skip").onclick   = () => { qi++; reset(); save(); show(); };
+$("clear").onclick  = reset;
+$("undo").onclick   = () => { strokes.pop(); t0 = strokes.length ? t0 : 0; redraw(); updateButtons(); };
+$("writer").oninput = save;
+$("penonly").onchange = (e) => { penOnly = e.target.checked; palmBlocks = 0; showMode(); };
+
+/** Keeps the status line honest about which contacts are being accepted. */
+function showMode(){
+  if (!sawPen) return;
+  $("reps").textContent = penOnly
+    ? `pen only${palmBlocks ? ` — ${palmBlocks} palm touch(es) ignored` : ""}`
+    : "accepting touch as well as pen";
+}
+
+async function collectForExport(){
+  if (!DB) return pending.slice();
+  const snap = await DB.collection("samples").limit(1000).get();
+  const stored = snap.docs.map(d => d.data()).filter(Boolean);
+  if (snap.size >= 1000)
+    flash("export covers the first 1000 samples — ask Claude to pull the rest", true);
+  // Anything still queued failed to reach the store. Exporting only the stored
+  // rows would quietly drop exactly the samples most at risk of being lost.
+  return stored.concat(pending);
+}
+
+$("export").onclick = async () => {
+  const btn = $("export");
+  btn.disabled = true;
+  try{
+    const records = await collectForExport();
+    if (!records.length){ flash("nothing to export yet"); return; }
+    const w = ($("writer").value || "anon").trim().replace(/[^A-Za-z0-9_-]/g, "_") || "anon";
+    const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
+    // A JSON array, not NDJSON: ".ndjson" is outside the allowed download
+    // extensions. The notebook importer reads either shape.
+    const body = JSON.stringify(records);
+    const name = `hwgen_${w}_${stamp}.json`;
+    if (DOWNLOADS){
+      await DOWNLOADS.save({filename: name, data: body});
+      flash(`exported ${records.length} sample(s)`);
+    } else {
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(new Blob([body], {type: "application/json"}));
+      a.download = name;
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+      flash(`exported ${records.length} sample(s) — they stay queued, keep writing`);
+    }
+  }catch(e){
+    const code = e && e.code;
+    flash(code === "declined" ? "export cancelled"
+        : code === "rate_limited" ? "too many prompts at once — try again in a moment"
+        : "export failed: " + (e && (e.message || e.code) || e), code !== "declined");
+  }finally{
+    updateButtons();
+  }
+};
+
+document.addEventListener("keydown", ev => {
+  if (ev.target.tagName === "INPUT") return;
+  if (ev.key === "Enter"){ ev.preventDefault(); saveSample(); }
+  else if (ev.key === "Backspace"){ ev.preventDefault(); $("undo").click(); }
+  else if (ev.key === "Escape"){ ev.preventDefault(); reset(); }
+});
+window.addEventListener("resize", fit);
+window.addEventListener("beforeunload", ev => {
+  if (pending.length){ ev.preventDefault(); ev.returnValue = ""; }
+});
+
+/* test hook: lets an automated check drive the pad without a real stylus */
+window.__hwgen = {
+  feed(pts){ strokes.push(pts.map(p => [p[0], p[1], p[2]])); redraw(); updateButtons(); },
+  state(){ return {qi, pending, queueLen: queue.length, strokes: strokes.length}; },
+  setPrompt(i){ qi = i; reset(); show(); },
+  exportText(){ return pending.map(s => JSON.stringify(s)).join("\n") + "\n"; }
+};
+
+if (!restore()) queue = buildQueue(REPS);
+if (COLAB || POST_URL){
+  document.getElementById("export").textContent = "Export backup ";
+  document.getElementById("export").appendChild(
+    Object.assign(document.createElement("span"), {id: "pending", textContent: "0"}));
+}
+fit(); show();
+flash(COLAB     ? "Colab mode: each sample is written straight to Drive"
+    : POST_URL   ? "connected to your Mac: samples are written there as you go"
+    : HAS_CLAUDE ? "connecting to storage…"
+    :              "standalone mode: press Export to download your samples");
+initCapabilities();
+</script>

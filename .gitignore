@@ -1,0 +1,14 @@
+.DS_Store
+__pycache__/
+*.pyc
+.venv/
+coursework/
+own_handwriting/
+quality/
+*.pdf
+*.npz
+*.pt
+*.pth
+*.zip
+*.log
+.ipynb_checkpoints/
